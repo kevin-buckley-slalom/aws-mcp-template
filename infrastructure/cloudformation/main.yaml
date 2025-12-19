@@ -1,0 +1,136 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Master stack for AWS MCP Server Infrastructure'
+
+Parameters:
+  Environment:
+    Type: String
+    Default: development
+    AllowedValues:
+      - development
+      - staging
+      - production
+    Description: Environment name
+  
+  DeploymentMode:
+    Type: String
+    Default: fargate
+    AllowedValues:
+      - fargate
+      - lambda
+      - both
+    Description: Deployment mode (Fargate containers, Lambda serverless, or both)
+
+Conditions:
+  IsProduction: !Equals [!Ref Environment, 'production']
+  DeployFargate: !Or
+    - !Equals [!Ref DeploymentMode, 'fargate']
+    - !Equals [!Ref DeploymentMode, 'both']
+  DeployLambda: !Or
+    - !Equals [!Ref DeploymentMode, 'lambda']
+    - !Equals [!Ref DeploymentMode, 'both']
+
+Resources:
+  NetworkStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./network.yaml
+      Parameters:
+        Environment: !Ref Environment
+      Tags:
+        - Key: Project
+          Value: AWS-MCP-Server
+        - Key: Environment
+          Value: !Ref Environment
+
+  StorageStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./storage.yaml
+      Parameters:
+        Environment: !Ref Environment
+      Tags:
+        - Key: Project
+          Value: AWS-MCP-Server
+        - Key: Environment
+          Value: !Ref Environment
+
+  CognitoStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./cognito.yaml
+      Parameters:
+        Environment: !Ref Environment
+      Tags:
+        - Key: Project
+          Value: AWS-MCP-Server
+        - Key: Environment
+          Value: !Ref Environment
+
+  ContainerStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployFargate
+    DependsOn:
+      - NetworkStack
+      - StorageStack
+      - CognitoStack
+    Properties:
+      TemplateURL: ./container.yaml
+      Parameters:
+        Environment: !Ref Environment
+        VPCId: !GetAtt NetworkStack.Outputs.VPCId
+        PrivateSubnets: !GetAtt NetworkStack.Outputs.PrivateSubnets
+        ALBSecurityGroupId: !GetAtt NetworkStack.Outputs.ALBSecurityGroupId
+        AuthServiceSecurityGroupId: !GetAtt NetworkStack.Outputs.AuthServiceSecurityGroupId
+        MCPServerSecurityGroupId: !GetAtt NetworkStack.Outputs.MCPServerSecurityGroupId
+        SessionsTableName: !GetAtt StorageStack.Outputs.SessionsTableName
+        SessionsTableArn: !GetAtt StorageStack.Outputs.SessionsTableArn
+        SecretsArn: !GetAtt StorageStack.Outputs.SecretsArn
+        UserPoolId: !GetAtt CognitoStack.Outputs.UserPoolId
+        UserPoolClientId: !GetAtt CognitoStack.Outputs.UserPoolClientId
+        UserPoolDomain: !GetAtt CognitoStack.Outputs.UserPoolDomain
+      Tags:
+        - Key: Project
+          Value: AWS-MCP-Server
+        - Key: Environment
+          Value: !Ref Environment
+
+  LambdaStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: DeployLambda
+    DependsOn:
+      - NetworkStack
+      - StorageStack
+      - CognitoStack
+    Properties:
+      TemplateURL: ./lambda.yaml
+      Parameters:
+        Environment: !Ref Environment
+        VPCId: !GetAtt NetworkStack.Outputs.VPCId
+        PrivateSubnets: !GetAtt NetworkStack.Outputs.PrivateSubnets
+        AuthServiceSecurityGroupId: !GetAtt NetworkStack.Outputs.AuthServiceSecurityGroupId
+        MCPServerSecurityGroupId: !GetAtt NetworkStack.Outputs.MCPServerSecurityGroupId
+        SessionsTableName: !GetAtt StorageStack.Outputs.SessionsTableName
+        SessionsTableArn: !GetAtt StorageStack.Outputs.SessionsTableArn
+        SecretsArn: !GetAtt StorageStack.Outputs.SecretsArn
+        UserPoolId: !GetAtt CognitoStack.Outputs.UserPoolId
+        UserPoolClientId: !GetAtt CognitoStack.Outputs.UserPoolClientId
+        UserPoolDomain: !GetAtt CognitoStack.Outputs.UserPoolDomain
+      Tags:
+        - Key: Project
+          Value: AWS-MCP-Server
+        - Key: Environment
+          Value: !Ref Environment
+
+Outputs:
+  Environment:
+    Description: Environment name
+    Value: !Ref Environment
+    Export:
+      Name: !Sub '${AWS::StackName}-Environment'
+  
+  DeploymentMode:
+    Description: Deployment mode
+    Value: !Ref DeploymentMode
+    Export:
+      Name: !Sub '${AWS::StackName}-DeploymentMode'
+

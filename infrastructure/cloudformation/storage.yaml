@@ -1,0 +1,110 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Storage infrastructure for AWS MCP Server (DynamoDB, Secrets Manager, Parameter Store)'
+
+Parameters:
+  Environment:
+    Type: String
+    Default: development
+    Description: Environment name
+
+Conditions:
+  IsProduction: !Equals [!Ref Environment, 'production']
+
+Resources:
+  SessionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'mcp-sessions-${Environment}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: session_id
+          AttributeType: S
+        - AttributeName: user_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: session_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: UserIdIndex
+          KeySchema:
+            - AttributeName: user_id
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsProduction, true, false]
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: Name
+          Value: !Sub 'mcp-sessions-${Environment}'
+        - Key: Environment
+          Value: !Ref Environment
+
+  MCPSecrets:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub 'mcp-secrets-${Environment}'
+      Description: Secrets for MCP services
+      GenerateSecretString:
+        SecretStringTemplate: '{"placeholder": "value"}'
+        GenerateStringKey: "api_key"
+        PasswordLength: 32
+      Tags:
+        - Key: Name
+          Value: !Sub 'mcp-secrets-${Environment}'
+        - Key: Environment
+          Value: !Ref Environment
+
+  EnvironmentParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/mcp/${Environment}/environment'
+      Description: Environment name
+      Type: String
+      Value: !Ref Environment
+      Tags:
+        Environment: !Ref Environment
+
+  LogLevelParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/mcp/${Environment}/log-level'
+      Description: Log level for services
+      Type: String
+      Value: !If [IsProduction, 'WARNING', 'INFO']
+      Tags:
+        Environment: !Ref Environment
+
+  SessionTTLParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/mcp/${Environment}/session-ttl-hours'
+      Description: Session TTL in hours
+      Type: String
+      Value: '24'
+      Tags:
+        Environment: !Ref Environment
+
+Outputs:
+  SessionsTableName:
+    Description: DynamoDB Sessions Table Name
+    Value: !Ref SessionsTable
+    Export:
+      Name: !Sub '${AWS::StackName}-SessionsTableName'
+
+  SessionsTableArn:
+    Description: DynamoDB Sessions Table ARN
+    Value: !GetAtt SessionsTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-SessionsTableArn'
+
+  SecretsArn:
+    Description: Secrets Manager ARN
+    Value: !Ref MCPSecrets
+    Export:
+      Name: !Sub '${AWS::StackName}-SecretsArn'
+

@@ -1,0 +1,256 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Lambda infrastructure for AWS MCP Server (Lambda Functions, API Gateway)'
+
+Parameters:
+  Environment:
+    Type: String
+    Default: development
+    Description: Environment name
+  
+  VPCId:
+    Type: String
+    Description: VPC ID
+  
+  PrivateSubnets:
+    Type: CommaDelimitedList
+    Description: Private Subnets
+  
+  AuthServiceSecurityGroupId:
+    Type: String
+    Description: Auth Service Security Group ID
+  
+  MCPServerSecurityGroupId:
+    Type: String
+    Description: MCP Server Security Group ID
+  
+  SessionsTableName:
+    Type: String
+    Description: DynamoDB Sessions Table Name
+  
+  SessionsTableArn:
+    Type: String
+    Description: DynamoDB Sessions Table ARN
+  
+  SecretsArn:
+    Type: String
+    Description: Secrets Manager ARN
+  
+  UserPoolId:
+    Type: String
+    Description: Cognito User Pool ID
+  
+  UserPoolClientId:
+    Type: String
+    Description: Cognito User Pool Client ID
+  
+  UserPoolDomain:
+    Type: String
+    Description: Cognito User Pool Domain
+
+Conditions:
+  IsProduction: !Equals [!Ref Environment, 'production']
+
+Resources:
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: 'sts:AssumeRole'
+      ManagedPolicyArns:
+        - 'arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole'
+      Policies:
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'dynamodb:GetItem'
+                  - 'dynamodb:PutItem'
+                  - 'dynamodb:UpdateItem'
+                  - 'dynamodb:DeleteItem'
+                  - 'dynamodb:Query'
+                Resource:
+                  - !Ref SessionsTableArn
+                  - !Sub '${SessionsTableArn}/index/*'
+        - PolicyName: SecretsAccess
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'secretsmanager:GetSecretValue'
+                Resource: !Ref SecretsArn
+        - PolicyName: ParameterStoreAccess
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'ssm:GetParameter'
+                  - 'ssm:GetParameters'
+                  - 'ssm:GetParametersByPath'
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/mcp/${Environment}/*'
+
+  AuthFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'mcp-auth-${Environment}'
+      Runtime: python3.11
+      Handler: lambda_function.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: !If [IsProduction, 60, 30]
+      MemorySize: !If [IsProduction, 1024, 512]
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          AWS_REGION_NAME: !Ref AWS::Region
+          COGNITO_USER_POOL_ID: !Ref UserPoolId
+          COGNITO_CLIENT_ID: !Ref UserPoolClientId
+          COGNITO_DOMAIN: !Ref UserPoolDomain
+          DYNAMODB_SESSIONS_TABLE: !Ref SessionsTableName
+          PARAMETER_PREFIX: !Sub '/mcp/${Environment}'
+      VpcConfig:
+        SecurityGroupIds:
+          - !Ref AuthServiceSecurityGroupId
+        SubnetIds: !Ref PrivateSubnets
+      Code:
+        ZipFile: |
+          def lambda_handler(event, context):
+              return {
+                  'statusCode': 200,
+                  'body': 'Placeholder - Deploy actual code'
+              }
+      Tags:
+        - Key: Name
+          Value: !Sub 'mcp-auth-${Environment}'
+
+  ServerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'mcp-server-${Environment}'
+      Runtime: python3.11
+      Handler: lambda_function.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: !If [IsProduction, 60, 30]
+      MemorySize: !If [IsProduction, 1024, 512]
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          AWS_REGION_NAME: !Ref AWS::Region
+          PARAMETER_PREFIX: !Sub '/mcp/${Environment}'
+      VpcConfig:
+        SecurityGroupIds:
+          - !Ref MCPServerSecurityGroupId
+        SubnetIds: !Ref PrivateSubnets
+      Code:
+        ZipFile: |
+          def lambda_handler(event, context):
+              return {
+                  'statusCode': 200,
+                  'body': 'Placeholder - Deploy actual code'
+              }
+      Tags:
+        - Key: Name
+          Value: !Sub 'mcp-server-${Environment}'
+
+  AuthAPI:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub 'mcp-auth-api-${Environment}'
+      Description: API Gateway for MCP Auth Service
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+
+  AuthAPIDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - AuthAPIMethod
+    Properties:
+      RestApiId: !Ref AuthAPI
+      StageName: !Ref Environment
+
+  AuthAPIMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref AuthAPI
+      ResourceId: !GetAtt AuthAPI.RootResourceId
+      HttpMethod: ANY
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AuthFunction.Arn}/invocations'
+
+  AuthFunctionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AuthFunction
+      Action: 'lambda:InvokeFunction'
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${AuthAPI}/*/*'
+
+  ServerAPI:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub 'mcp-server-api-${Environment}'
+      Description: API Gateway for MCP Server
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+
+  ServerAPIDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - ServerAPIMethod
+    Properties:
+      RestApiId: !Ref ServerAPI
+      StageName: !Ref Environment
+
+  ServerAPIMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ServerAPI
+      ResourceId: !GetAtt ServerAPI.RootResourceId
+      HttpMethod: ANY
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ServerFunction.Arn}/invocations'
+
+  ServerFunctionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ServerFunction
+      Action: 'lambda:InvokeFunction'
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ServerAPI}/*/*'
+
+Outputs:
+  AuthFunctionArn:
+    Description: Auth Lambda Function ARN
+    Value: !GetAtt AuthFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-AuthFunctionArn'
+
+  ServerFunctionArn:
+    Description: MCP Server Lambda Function ARN
+    Value: !GetAtt ServerFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-ServerFunctionArn'
+
+  AuthAPIUrl:
+    Description: Auth API Gateway URL
+    Value: !Sub 'https://${AuthAPI}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/'
+    Export:
+      Name: !Sub '${AWS::StackName}-AuthAPIUrl'
+
+  ServerAPIUrl:
+    Description: MCP Server API Gateway URL
+    Value: !Sub 'https://${ServerAPI}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/'
+    Export:
+      Name: !Sub '${AWS::StackName}-ServerAPIUrl'
+

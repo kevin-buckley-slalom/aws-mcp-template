@@ -1,0 +1,197 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Container infrastructure for AWS MCP Server (ECR, ECS Fargate, ALB)'
+
+Parameters:
+  Environment:
+    Type: String
+    Default: development
+    Description: Environment name
+  
+  VPCId:
+    Type: String
+    Description: VPC ID
+  
+  PrivateSubnets:
+    Type: CommaDelimitedList
+    Description: Private Subnets
+  
+  ALBSecurityGroupId:
+    Type: String
+    Description: ALB Security Group ID
+  
+  AuthServiceSecurityGroupId:
+    Type: String
+    Description: Auth Service Security Group ID
+  
+  MCPServerSecurityGroupId:
+    Type: String
+    Description: MCP Server Security Group ID
+  
+  SessionsTableName:
+    Type: String
+    Description: DynamoDB Sessions Table Name
+  
+  SessionsTableArn:
+    Type: String
+    Description: DynamoDB Sessions Table ARN
+  
+  SecretsArn:
+    Type: String
+    Description: Secrets Manager ARN
+  
+  UserPoolId:
+    Type: String
+    Description: Cognito User Pool ID
+  
+  UserPoolClientId:
+    Type: String
+    Description: Cognito User Pool Client ID
+  
+  UserPoolDomain:
+    Type: String
+    Description: Cognito User Pool Domain
+
+Conditions:
+  IsProduction: !Equals [!Ref Environment, 'production']
+
+Resources:
+  AuthServiceRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub 'mcp-auth-service-${Environment}'
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [{
+              "rulePriority": 1,
+              "description": "Keep last 10 images",
+              "selection": {
+                "tagStatus": "any",
+                "countType": "imageCountMoreThan",
+                "countNumber": 10
+              },
+              "action": {
+                "type": "expire"
+              }
+            }]
+          }
+      Tags:
+        - Key: Name
+          Value: !Sub 'mcp-auth-service-${Environment}'
+
+  ServerRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub 'mcp-server-${Environment}'
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [{
+              "rulePriority": 1,
+              "description": "Keep last 10 images",
+              "selection": {
+                "tagStatus": "any",
+                "countType": "imageCountMoreThan",
+                "countNumber": 10
+              },
+              "action": {
+                "type": "expire"
+              }
+            }]
+          }
+      Tags:
+        - Key: Name
+          Value: !Sub 'mcp-server-${Environment}'
+
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub 'mcp-cluster-${Environment}'
+      ClusterSettings:
+        - Name: containerInsights
+          Value: !If [IsProduction, 'enabled', 'disabled']
+      Tags:
+        - Key: Name
+          Value: !Sub 'mcp-cluster-${Environment}'
+
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: 'sts:AssumeRole'
+      ManagedPolicyArns:
+        - 'arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy'
+
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'dynamodb:GetItem'
+                  - 'dynamodb:PutItem'
+                  - 'dynamodb:UpdateItem'
+                  - 'dynamodb:DeleteItem'
+                  - 'dynamodb:Query'
+                Resource:
+                  - !Ref SessionsTableArn
+                  - !Sub '${SessionsTableArn}/index/*'
+        - PolicyName: SecretsAccess
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'secretsmanager:GetSecretValue'
+                Resource: !Ref SecretsArn
+        - PolicyName: ParameterStoreAccess
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'ssm:GetParameter'
+                  - 'ssm:GetParameters'
+                  - 'ssm:GetParametersByPath'
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/mcp/${Environment}/*'
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/mcp-${Environment}'
+      RetentionInDays: !If [IsProduction, 30, 7]
+
+Outputs:
+  AuthRepositoryUri:
+    Description: Auth Service ECR Repository URI
+    Value: !GetAtt AuthServiceRepository.RepositoryUri
+    Export:
+      Name: !Sub '${AWS::StackName}-AuthRepositoryUri'
+
+  ServerRepositoryUri:
+    Description: MCP Server ECR Repository URI
+    Value: !GetAtt ServerRepository.RepositoryUri
+    Export:
+      Name: !Sub '${AWS::StackName}-ServerRepositoryUri'
+
+  ClusterName:
+    Description: ECS Cluster Name
+    Value: !Ref ECSCluster
+    Export:
+      Name: !Sub '${AWS::StackName}-ClusterName'
+
